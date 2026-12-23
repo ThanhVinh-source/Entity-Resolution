@@ -20,9 +20,22 @@
   <img alt="SHAP" src="https://img.shields.io/badge/SHAP-XAI%20Explanations-0052CC">
 </p>
 
+> **This is Version 2 of the project** (branch `version2_improvement`). Version 1 is on the [`main`](https://github.com/ThanhVinh-source/Entity-Resolution/tree/main) branch.
+>
+> Read [Version 2: What Changed](#version-2-what-changed) first. The original text is kept below it, and sections that describe the old pipeline are marked **Version 1**.
+
 ## Table of Contents
 
 - [Project Overview](#project-overview)
+- [Version 2: What Changed](#version-2-what-changed)
+  - [Version 1 vs Version 2](#version-1-vs-version-2)
+  - [The Six Changes](#the-six-changes)
+  - [Version 2 Score and Decision Rule](#version-2-score-and-decision-rule)
+  - [Experiment Results](#experiment-results)
+  - [Why the LLM Tie-Breaker Is Switched Off](#why-the-llm-tie-breaker-is-switched-off)
+  - [Explanations in Version 2](#explanations-in-version-2)
+  - [How to Run Version 2](#how-to-run-version-2)
+  - [Limitations of Version 2](#limitations-of-version-2)
 - [Overall Flow](#overall-flow)
 - [Tech Stack](#tech-stack)
 - [Repository Structure](#repository-structure)
@@ -57,7 +70,235 @@ Inside Databricks, the project builds a full entity-resolution pipeline: it clea
 
 The final layer converts decisions into a knowledge graph, SHAP-backed XAI explanations, and GraphRAG-ready retrieval documents, allowing users to ask natural-language questions about candidate companies, match reasons, unresolved review cases, and explainability evidence through Databricks AI Playground or the project notebook workflow.
 
+## Version 2: What Changed
+
+Version 1 reported how often the pipeline said `MATCH`, not how often it was right. Version 2 measures this on 200 labelled input companies (994 candidates). A decision counts as correct when the pipeline picks the **exact legal entity**, or says `NO_MATCH` when that entity is not among the candidates.
+
+On this test, Version 1 was correct for **54.5%** of the companies and Version 2 is correct for **81.0%**. Version 2 no longer needs an LLM to decide on matches.
+
+### Version 1 vs Version 2
+
+| | Version 1 | Version 2 |
+| --- | --- | --- |
+| Candidate country, city and postcode | Crawled file | Original file |
+| City comparison | Raw text | Cleaned text: no accents, spaces, or words such as "Kommune" |
+| Name comparison | Letter by letter (Jaro-Winkler) | Word by word; rare words count more |
+| Candidate names used | Company name | Company, legal and trade names |
+| Score | Four weighted signals | Name part + location part + warning part |
+| Decision | Two score thresholds, a score-gap rule, and an LLM for unsure cases | One cut-off: `0.64` |
+| LLM for match decisions | Yes | No (tested, but it did not improve the result) |
+| LLM for questions (GraphRAG, AI Playground) | Yes | Yes |
+| SHAP explains | Four signals | The three score parts |
+| Evaluation | Number of decisions per type | Accuracy on 200 labelled companies (notebook 12) |
+| Tables | `company_er_*` | `company_er_*_v2`; the Version 1 tables are kept |
+
+### The Six Changes
+
+In the notebooks, replaced Version 1 code is kept as comments. A tag above it, such as `# [Change 2 - Exp 3+]`, shows which change replaced it.
+
+**Change 1: Use the original country and city** (notebooks 01–03)
+
+- **Why:** The crawl changed or filled in the country of 645 of the 2,951 candidates, often wrongly. Among the correct matches, 93% had the same country as the input before the crawl, but only 69% after it.
+- **What:** Notebook 01 loads the original file next to the crawled file. Country, city and postcode now come from the original file, and city names are cleaned before they are compared.
+
+**Change 2: Compare names word by word** (notebook 04)
+
+- **Why:** Jaro-Winkler rewards names that start with the same letters. "Shenzhen Huaptec" and "Shenzhen Aomiou" scored 0.86, although they are different companies.
+- **What:** Accents, punctuation and legal forms (Ltd, AS, GmbH) are removed. Rare words such as "Huaptec" count more than common words such as "Shenzhen". The pair above now scores 0.37.
+
+**Change 3: Let the location support the name** (notebook 04)
+
+- **Why:** In Version 1, a candidate in the same country and city received 0.35 points, whatever its name was.
+- **What:** Location points are multiplied by the name score, so a weak name can no longer win on location alone. Address, website and exact legal name add points. Warning signs, such as a different address or a branch word, subtract points. Semantic similarity is no longer used.
+
+**Change 4: Use one decision rule** (notebook 05)
+
+- **Why:** The data often holds two records of the same company with almost the same score. The score-gap rule therefore stopped good matches from being accepted.
+- **What:** Only the score of the best candidate counts. Equal scores are ordered by exact legal name, then address, then name score.
+
+**Change 5: Ask the LLM about the legal entity** (notebooks 06–08)
+
+- **Why:** Version 1 asked whether two records are the same real-world company, so the LLM also accepted branches and parent companies.
+- **What:** The new prompt asks for the exact legal entity and adds the answer `RELATED` (same group, but another entity). The prompt gives the LLM facts, not the scores of the pipeline. This step was tested and then switched off; see [Why the LLM Tie-Breaker Is Switched Off](#why-the-llm-tie-breaker-is-switched-off).
+
+**Change 6: Update the explanations** (notebooks 07 and 09–11)
+
+- **Why:** SHAP still explained the four signals of the old score.
+- **What:** SHAP now explains the name, location and warning parts. `primary_score_driver` is the part with the largest absolute SHAP value.
+
+### Version 2 Score and Decision Rule
+
+```text
+name_part =
+  0.45 * name_similarity
+  + 0.10 * legal_name_is_equal
+
+location_part =
+  name_similarity * (
+    0.20 * same_country
+    + 0.10 * same_city
+    + 0.10 * same_postcode_or_street
+    + 0.05 * website_contains_name
+  )
+
+warning_part =
+  - 0.10 * different_address
+  - 0.05 * different_legal_form
+  - 0.05 * not_a_company_word      (for example "foundation" or "club")
+  - 0.05 * branch_word             (for example "office" or "store")
+  - 0.05 * missing_place_word
+  - 0.05 * missing_input_word
+
+composite_score = name_part + location_part + warning_part
+```
+
+```text
+MATCH:
+  - Top candidate score >= 0.64
+
+NO_MATCH:
+  - Top candidate score < 0.64
+  - Or the candidate is not the rank-1 candidate for the input company
+```
+
+Example: for the input "Human Edge Management AG", Version 2 picks "Human Edge" (score 1.00). "Human Gardening" gets 0.17.
+
+Final decisions for all 592 input companies:
+
+| final_decision | count |
+| --- | ---: |
+| MATCH | 329 |
+| NO_MATCH | 263 |
+
+There is no `REVIEW` group in Version 2, because the LLM step is switched off.
+
+### Experiment Results
+
+Each change was tested on the same 200 labelled companies. Notebook `12_evaluate_accuracy.ipynb` reads a saved table for each experiment, so the results stay the same when the pipeline runs again.
+
+| Experiment | Strict accuracy | Match precision (strict) | Lenient accuracy |
+| --- | ---: | ---: | ---: |
+| 1. Version 1, without LLM | 35.5% | 56.7% | 45.5% |
+| 1. Version 1, with LLM | 54.5% | 53.5% | 68.0% |
+| 2. + Change 1 | 71.0% | 71.2% | 67.0% |
+| 3. + Change 2 | 82.0% | 84.4% | 68.0% |
+| 4. + Change 3 | 81.0% | 86.0% | 65.0% |
+| **5. Version 2: Changes 1–4, without LLM** | **81.0%** | **86.0%** | **65.0%** |
+| 5. With LLM, `RELATED` counts as no match | 80.5% | 83.5% | 66.5% |
+| 5. With LLM, `RELATED` counts as a match | 79.0% | 81.0% | 68.5% |
+
+- **Strict accuracy** is the main measure: the pipeline picks the exact legal entity, or correctly says `NO_MATCH`.
+- **Match precision** is the share of `MATCH` decisions that are correct.
+- **Lenient accuracy** also accepts records of the same group, such as a branch or the parent company.
+- Cases sent to review count as wrong.
+- The single cut-off is 0.80 in Experiment 2, 0.83 in Experiment 3, and 0.64 in Experiments 4 and 5 without the LLM. It differs because each change gives a different range of scores.
+
+What the results show:
+
+- **The low 35.5% has two causes.** Without the LLM, Version 1 leaves its unsure cases open, and these count as wrong. From Experiment 2 on, every test without the LLM uses a single cut-off and has no unsure cases. A local estimate gives the Version 1 score about 59% with a single cut-off of 0.80.
+- **Changes 1 and 2 bring the largest gains in the score itself:** about 12 points for Change 1 (from about 59% to 71.0%) and 11 points for Change 2 (from 71.0% to 82.0%).
+- Changes 3 and 4 do not raise strict accuracy. The difference between 82.0% and 81.0% is two companies, which is too small to matter with 200 companies. Match precision goes up slightly, from 84.4% to 86.0%.
+
+### Why the LLM Tie-Breaker Is Switched Off
+
+In the LLM test, scores from 0.54 to 0.74 were treated as unsure. This sent 41 of the 200 companies (20.5%) to the LLM. The LLM decided 29 of them correctly, and the simple cut-off of 0.64 decided 30 correctly. The LLM adds cost and an extra step without a better result, so the final pipeline does not use it.
+
+Notebook 06 stays in the repository because it belongs to Experiment 5. To run it again, set `USE_LLM = True` in notebook 05, and then run notebooks 05 to 08.
+
+The LLM is still used to answer questions in notebook 11 and in AI Playground. These answers do not change any match decision.
+
+### Explanations in Version 2
+
+Because the score is a sum of three parts, each SHAP value shows how far that part is above or below its average. The base value is the average score of all top candidates (0.637).
+
+| Score part | Mean absolute SHAP value |
+| --- | ---: |
+| Location | 0.120 |
+| Name | 0.110 |
+| Warnings | 0.051 |
+
+### How to Run Version 2
+
+Follow the setup steps in the rest of this README, with these differences:
+
+1. **Do not run the crawl again.** Use the files in `dataset/`.
+2. **Upload two files** to the Databricks volume:
+
+```text
+dataset/data_sample_AofAI.csv
+dataset/silver/data_er_ready.csv
+```
+
+3. **To run notebook 12, also upload** `LLM_labels_all_200.xlsx`. This file is not in the repository, because Git ignores `.xlsx` files.
+4. **In a new workspace, create an empty LLM table once.** Notebooks 07 and 08 read this table, even when the LLM step is switched off.
+
+```sql
+CREATE TABLE IF NOT EXISTS workspace.entity_resolution_project.company_er_llm_tiebreaker_v2 (
+  left_row_key STRING,
+  right_row_key STRING,
+  llm_decision STRING,
+  llm_confidence DOUBLE,
+  llm_reason STRING,
+  llm_error_message STRING,
+  llm_response_clean STRING
+);
+```
+
+5. **Run the notebooks in this order.** Notebook 06 is left out. If you use a Databricks Job, remove the `06_llm_tiebreaker` task, because this notebook stops with an error when `USE_LLM = False`.
+
+```text
+01_load_er_ready
+  -> 02_clean_company_er
+  -> 03_generate_candidates
+  -> 04_score_candidates
+  -> 05_decision_layer            (USE_LLM = False)
+  -> 07_all_candidates_decisions
+  -> 08_finalize_decisions
+  -> 09_knowledge_graph
+  -> 10_xai_explanation
+  -> 11_graphrag
+  -> enable_change_data_feed
+```
+
+6. **Create a new AI Search index** for AI Playground. The Version 1 index still reads the Version 1 documents.
+
+```text
+Source table: workspace.entity_resolution_project.company_er_graphrag_documents_v2
+Index name:   workspace.entity_resolution_project.company_er_graphrag_documents_v2_index
+```
+
+Version 2 writes these tables:
+
+```text
+workspace.entity_resolution_project.company_er_ready_v2
+workspace.entity_resolution_project.company_er_clean_v2
+workspace.entity_resolution_project.company_er_candidates_v2
+workspace.entity_resolution_project.company_er_scores_v2
+workspace.entity_resolution_project.company_er_decisions_v2
+workspace.entity_resolution_project.company_er_all_candidate_decisions_v2
+workspace.entity_resolution_project.company_er_final_candidates_v2
+workspace.entity_resolution_project.company_er_final_decisions_v2
+workspace.entity_resolution_project.company_er_graph_nodes_v2
+workspace.entity_resolution_project.company_er_graph_edges_v2
+workspace.entity_resolution_project.company_er_xai_explanations_v2
+workspace.entity_resolution_project.company_er_graphrag_documents_v2
+workspace.entity_resolution_project.company_er_graphrag_retrieval_results_v2
+workspace.entity_resolution_project.company_er_graphrag_answers_v2
+```
+
+The saved experiment tables end in `_exp1` to `_exp5_...`, and notebook 12 writes its results to `company_er_experiments`.
+
+### Limitations of Version 2
+
+- **The labels were made by an LLM.** The results should be checked again with labels made by people.
+- **The test set is small.** With 200 companies, 81.0% has a 95% confidence interval of about 75.5% to 86.5%.
+- **The cut-offs were chosen on the same 200 companies** that are used for the test, so the accuracy on new companies can be a little lower.
+- **The exact entity is not always available.** It is among the candidates for only 127 of the 200 companies (63.5%). For the others, `NO_MATCH` is the correct answer.
+- **The score is made for exact entities.** If branches and parent companies should also count as matches, the weights and the cut-off need to be chosen again.
+
 ## Overall Flow
+
+> **Version 1.** Version 2 also needs the original CSV file, skips notebook 06, and writes to `_v2` tables. See [How to Run Version 2](#how-to-run-version-2).
 
 The full project is run in two environments: the local machine first, then Databricks.
 
@@ -181,7 +422,8 @@ workspace.entity_resolution_project.company_er_graphrag_documents
 │       │   ├── 08_finalize_decisions.ipynb
 │       │   ├── 09_knowledge_graph.ipynb
 │       │   ├── 10_xai_explanation.ipynb
-│       │   └── 11_graphrag.ipynb
+│       │   ├── 11_graphrag.ipynb
+│       │   └── 12_evaluate_accuracy.ipynb        # Version 2: accuracy on labelled companies
 │       └── setup/                                 # Databricks setup notebook for Change Data Feed
 │           └── enable_change_data_feed.ipynb
 └── test/                                          # Unit tests
@@ -418,6 +660,8 @@ If you use another catalog, schema, or volume, update the first notebook and the
 
 ### 1. Requirements
 
+> **Version 2:** Notebook 04 no longer uses `ai_query`, and notebook 10 installs `shap==0.49.1`, because version 0.46.0 fails on import with newer numpy versions.
+
 You need:
 
 - A Databricks workspace with Unity Catalog enabled.
@@ -455,6 +699,8 @@ If the `workspace` catalog is not available in your environment, use another cat
 
 ### 3. Upload the ER-Ready CSV
 
+> **Version 2:** Also upload `dataset/data_sample_AofAI.csv` to the same volume.
+
 Upload:
 
 ```text
@@ -475,6 +721,8 @@ You can upload through the Databricks UI:
 4. Upload `data_er_ready.csv`.
 
 ### 4. Import the Databricks Notebooks
+
+> **Version 2:** Skip notebook 06 in the run order below. See [How to Run Version 2](#how-to-run-version-2).
 
 Import the notebooks from:
 
@@ -503,6 +751,8 @@ setup/enable_change_data_feed.ipynb
 ```
 
 ### 5. Create a Databricks Job to Run the Notebook Pipeline
+
+> **Version 2:** Leave out the `06_llm_tiebreaker` task. The final document table is `company_er_graphrag_documents_v2`.
 
 After importing the notebooks, you can create one Databricks Job so the full notebook pipeline runs in a single job run.
 
@@ -557,6 +807,8 @@ At that point, continue with the AI Search / Vector Search index setup.
 
 ## Databricks Notebook Outputs
 
+> **Version 1.** Version 2 writes to tables that end in `_v2`. See [How to Run Version 2](#how-to-run-version-2).
+
 The notebooks create these main Delta tables:
 
 ```text
@@ -579,6 +831,8 @@ workspace.entity_resolution_project.company_er_graphrag_answers
 ```
 
 ## Matching Logic
+
+> **Version 1.** For the current rules, see [Version 2 Score and Decision Rule](#version-2-score-and-decision-rule).
 
 Candidate scoring uses these weighted signals:
 
@@ -645,6 +899,8 @@ Otherwise, the record remains for review.
 
 ## Results
 
+> **Version 1.** These tables count the decisions; they do not show how many were correct. For measured accuracy, see [Experiment Results](#experiment-results).
+
 Final decision distribution by source:
 
 | final_decision | final_decision_source | count |
@@ -664,6 +920,8 @@ Final decision summary:
 | REVIEW | 43 | 0.676 | 0.676 | 0.021 | 0.993 |
 
 ## XAI and SHAP Explanation Layer
+
+> **Version 1.** Version 2 explains three score parts instead of four signals. See [Explanations in Version 2](#explanations-in-version-2).
 
 Notebook `10_xai_explanation.ipynb` adds a post-hoc XAI layer after final decisions have already been produced. SHAP is used only to explain the deterministic composite score; it does not change candidate ranking, thresholds, LLM tie-breaker outcomes, or final `MATCH`, `NO_MATCH`, and `REVIEW` decisions.
 
@@ -704,6 +962,8 @@ Report-ready SHAP visualizations from the notebook show:
 
 ## GraphRAG Documents
 
+> **Version 2:** The table is `company_er_graphrag_documents_v2`. The document types are the same.
+
 Notebook `11_graphrag.ipynb` creates a retrieval-ready table:
 
 ```text
@@ -729,6 +989,8 @@ context_text
 For `XAI_EXPLANATION` documents, `context_text` includes the final decision, composite score, score gap, entropy, SHAP base value, SHAP predicted score, feature-level SHAP contributions, SHAP additivity error, and decision reasoning. These fields allow GraphRAG and AI Playground to answer questions such as why a candidate matched, why it needed review, or which signals contributed most to the score.
 
 ## Create AI Search / Vector Search for AI Playground
+
+> **Version 2:** Follow the same steps with `company_er_graphrag_documents_v2` as the source table and `company_er_graphrag_documents_v2_index` as the index name. The question about records that need manual review has no results in Version 2.
 
 Databricks AI Search was formerly known as Databricks Vector Search. This project uses the GraphRAG document table as the source for an AI Search index.
 
@@ -844,6 +1106,8 @@ Those fields affect the manual GraphRAG query inside the notebook, but they do n
 If only the rows in `company_er_xai_explanations` or `company_er_graphrag_documents` change, rerun notebook `11_graphrag.ipynb` and sync the existing AI Search index again. If the document table schema or indexed columns change, recreate the AI Search index so the index uses the new structure.
 
 ## Notes and Limitations
+
+> **Version 1.** See also [Limitations of Version 2](#limitations-of-version-2).
 
 - Model endpoint names may differ by Databricks workspace or region.
 - If `ai_query` returns permission or availability errors, check model serving access and regional feature availability.
