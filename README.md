@@ -37,7 +37,6 @@
   - [How to Run Version 2](#how-to-run-version-2)
   - [Limitations of Version 2](#limitations-of-version-2)
 - [Overall Flow](#overall-flow)
-- [Tech Stack](#tech-stack)
 - [Repository Structure](#repository-structure)
 - [Local Setup](#local-setup)
 - [Crawling Step](#crawling-step)
