@@ -173,18 +173,18 @@ There is no `REVIEW` group in Version 2, because the LLM step is switched off.
 
 ### Experiment Results
 
-Each change was tested on the same 200 labelled companies. Notebook `12_evaluate_accuracy.ipynb` reads a saved table for each experiment, so the results stay the same when the pipeline runs again.
+Each change was tested on the same 200 labelled companies. Notebook `12_evaluate_accuracy.ipynb` reads a saved table for each experiment, so the results stay the same when the pipeline runs again. Notebook `13_statistics.ipynb` adds confidence intervals, statistical tests and an error analysis.
 
-| Experiment | Strict accuracy | Match precision (strict) | Lenient accuracy |
+| Experiment | Strict accuracy (95% CI) | Match precision (strict) | Lenient accuracy |
 | --- | ---: | ---: | ---: |
-| 1. Version 1, without LLM | 35.5% | 56.7% | 45.5% |
-| 1. Version 1, with LLM | 54.5% | 53.5% | 68.0% |
-| 2. + Change 1 | 71.0% | 71.2% | 67.0% |
-| 3. + Change 2 | 82.0% | 84.4% | 68.0% |
-| 4. + Change 3 | 81.0% | 86.0% | 65.0% |
-| **5. Version 2: Changes 1–4, without LLM** | **81.0%** | **86.0%** | **65.0%** |
-| 5. With LLM, `RELATED` counts as no match | 80.5% | 83.5% | 66.5% |
-| 5. With LLM, `RELATED` counts as a match | 79.0% | 81.0% | 68.5% |
+| 1. Version 1, without LLM | 35.5% (29.0–42.0) | 56.7% | 45.5% |
+| 1. Version 1, with LLM | 54.5% (47.5–61.5) | 53.5% | 68.0% |
+| 2. + Change 1 | 71.0% (64.5–77.0) | 71.2% | 67.0% |
+| 3. + Change 2 | 82.0% (76.5–87.0) | 84.4% | 68.0% |
+| 4. + Change 3 | 81.0% (75.5–86.5) | 86.0% | 65.0% |
+| **5. Version 2: Changes 1–4, without LLM** | **81.0% (75.5–86.5)** | **86.0%** | **65.0%** |
+| 5. With LLM, `RELATED` counts as no match | 80.5% (75.0–86.0) | 83.5% | 66.5% |
+| 5. With LLM, `RELATED` counts as a match | 79.0% (73.5–84.5) | 81.0% | 68.5% |
 
 - **Strict accuracy** is the main measure: the pipeline picks the exact legal entity, or correctly says `NO_MATCH`.
 - **Match precision** is the share of `MATCH` decisions that are correct.
@@ -194,13 +194,26 @@ Each change was tested on the same 200 labelled companies. Notebook `12_evaluate
 
 What the results show:
 
-- **The low 35.5% has two causes.** Without the LLM, Version 1 leaves its unsure cases open, and these count as wrong. From Experiment 2 on, every test without the LLM uses a single cut-off and has no unsure cases. A local estimate gives the Version 1 score about 59% with a single cut-off of 0.80.
-- **Changes 1 and 2 bring the largest gains in the score itself:** about 12 points for Change 1 (from about 59% to 71.0%) and 11 points for Change 2 (from 71.0% to 82.0%).
-- Changes 3 and 4 do not raise strict accuracy. The difference between 82.0% and 81.0% is two companies, which is too small to matter with 200 companies. Match precision goes up slightly, from 84.4% to 86.0%.
+- **Version 2 is right more often than Version 1.** Strict accuracy rises by 26.5 points (95% CI 19.0 to 34.5, McNemar test p < 0.001).
+- **Most of the gain comes from fewer wrong matches.** Version 1 with the LLM accepted 72 wrong records; Version 2 accepts 16. In return, Version 2 more often rejects a correct record that is ranked first: 18 times instead of 1.
+- **Lenient accuracy does not improve.** It is 68.0% for Version 1 with the LLM and 65.0% for Version 2. This difference is not significant (p = 0.49).
+- **Changes 3 and 4 do not raise strict accuracy.** The difference between 82.0% and 81.0% is two companies (p = 0.77).
+
+The low 35.5% needs an explanation. Without the LLM, Version 1 leaves its unsure cases open, and these count as wrong. From Experiment 2 on, every test without the LLM uses a single cut-off and has no unsure cases. The table below removes this difference: every score uses one cut-off, chosen with 5-fold cross-validation.
+
+| Score | Strict accuracy with one cut-off (cross-validated) |
+| --- | ---: |
+| Version 1 | 59.4% |
+| + Change 1 | 70.2% |
+| + Change 2 | 81.0% |
+| + Change 3 | 81.2% |
+| + Change 4 (Version 2) | 81.2% |
+
+With the same rule for every score, Changes 1 and 2 each add about 11 points.
 
 ### Why the LLM Tie-Breaker Is Switched Off
 
-In the LLM test, scores from 0.54 to 0.74 were treated as unsure. This sent 41 of the 200 companies (20.5%) to the LLM. The LLM decided 29 of them correctly, and the simple cut-off of 0.64 decided 30 correctly. The LLM adds cost and an extra step without a better result, so the final pipeline does not use it.
+In the LLM test, scores from 0.54 to 0.74 were treated as unsure. This sent 41 of the 200 companies (20.5%) to the LLM. The LLM decided 29 of them correctly, and the simple cut-off of 0.64 decided 30 correctly (McNemar test p = 1.00). The LLM adds cost and an extra step without a better result, so the final pipeline does not use it.
 
 Notebook 06 stays in the repository because it belongs to Experiment 5. To run it again, set `USE_LLM = True` in notebook 05, and then run notebooks 05 to 08.
 
@@ -289,7 +302,7 @@ The saved experiment tables end in `_exp1` to `_exp5_...`, and notebook 12 write
 
 ### Limitations of Version 2
 
-- **The labels were made by an LLM.** The results should be checked again with labels made by people.
+- **The labels were made by an LLM.** The results should be checked again with labels made by people. Some records with exactly the same legal name as the input are labelled `RELATED` because the address differs, and these cases are open to discussion.
 - **The test set is small.** With 200 companies, 81.0% has a 95% confidence interval of about 75.5% to 86.5%.
 - **The cut-offs were chosen on the same 200 companies** that are used for the test, so the accuracy on new companies can be a little lower.
 - **The exact entity is not always available.** It is among the candidates for only 127 of the 200 companies (63.5%). For the others, `NO_MATCH` is the correct answer.
@@ -297,7 +310,7 @@ The saved experiment tables end in `_exp1` to `_exp5_...`, and notebook 12 write
 
 ## Overall Flow
 
-> **Version 1.** Version 2 also needs the original CSV file, skips notebook 06, and writes to `_v2` tables. See [How to Run Version 2](#how-to-run-version-2).
+> Version 2 also needs the original CSV file, skips notebook 06, and writes to `_v2` tables. See [How to Run Version 2](#how-to-run-version-2).
 
 The full project is run in two environments: the local machine first, then Databricks.
 
@@ -422,7 +435,8 @@ workspace.entity_resolution_project.company_er_graphrag_documents
 │       │   ├── 09_knowledge_graph.ipynb
 │       │   ├── 10_xai_explanation.ipynb
 │       │   ├── 11_graphrag.ipynb
-│       │   └── 12_evaluate_accuracy.ipynb        # Version 2: accuracy on labelled companies
+│       │   ├── 12_evaluate_accuracy.ipynb        # Version 2: accuracy on labelled companies
+│       │   └── 13_statistics.ipynb               # Version 2: confidence intervals, tests and error analysis
 │       └── setup/                                 # Databricks setup notebook for Change Data Feed
 │           └── enable_change_data_feed.ipynb
 └── test/                                          # Unit tests
