@@ -34,6 +34,7 @@
   - [Experiment Results](#experiment-results)
   - [Why the LLM Tie-Breaker Is Switched Off](#why-the-llm-tie-breaker-is-switched-off)
   - [Explanations in Version 2](#explanations-in-version-2)
+  - [System Prompt in Version 2](#system-prompt-in-version-2)
   - [How to Run Version 2](#how-to-run-version-2)
   - [Limitations of Version 2](#limitations-of-version-2)
 - [Overall Flow](#overall-flow)
@@ -87,6 +88,7 @@ On this test, Version 1 was correct for **54.5%** of the companies and Version 2
 | Decision | Two score thresholds, a score-gap rule, and an LLM for unsure cases | One cut-off: `0.64` |
 | LLM for match decisions | Yes | No (tested, but it did not improve the result) |
 | LLM for questions (GraphRAG, AI Playground) | Yes | Yes |
+| System prompt for questions (`ANSWER_RULES`) | Mentions `REVIEW` and the LLM reason | Mentions the three score parts and the `0.64` cut-off |
 | SHAP explains | Four signals | The three score parts |
 | Evaluation | Number of decisions per type | Accuracy on 200 labelled companies (notebook 12) |
 | Tables | `company_er_*` | `company_er_*_v2`; the Version 1 tables are kept |
@@ -123,7 +125,7 @@ In the notebooks, replaced Version 1 code is kept as comments. A tag above it, s
 **Change 6: Update the explanations** (notebooks 07 and 09–11)
 
 - **Why:** SHAP still explained the four signals of the old score.
-- **What:** SHAP now explains the name, location and warning parts. `primary_score_driver` is the part with the largest absolute SHAP value.
+- **What:** SHAP now explains the name, location and warning parts. `primary_score_driver` is the part with the largest absolute SHAP value. The system prompt for questions follows the new score; see [System Prompt in Version 2](#system-prompt-in-version-2).
 
 ### Version 2 Score and Decision Rule
 
@@ -229,6 +231,19 @@ Because the score is a sum of three parts, each SHAP value shows how far that pa
 | Name | 0.110 |
 | Warnings | 0.051 |
 
+### System Prompt in Version 2
+
+`ANSWER_RULES` in notebook 11 tells the LLM how to answer questions. The same text is used as the System Prompt in AI Playground. Four rules changed, and all other rules are the same as in Version 1:
+
+| Rule | Version 1 | Version 2 |
+| --- | --- | --- |
+| Use of `XAI_EXPLANATION` documents | Score, SHAP, confidence, LLM reason and final reason | The same, without the LLM reason |
+| Input company with `REVIEW` | Start the answer with "REVIEW: ..." | Removed, because Version 2 has no `REVIEW` decisions |
+| Candidate that was not selected | Refers to `company_er_final_decisions` | Refers to `company_er_final_decisions_v2` |
+| Why a decision was made | Rank, score, SHAP, confidence, country/city match, LLM reason and final reason | Rank, score and the `0.64` cut-off, the name, location and warning parts with their SHAP values, confidence, country/city match and final reason |
+
+This prompt only changes how answers are written. It does not change any match decision, and the AI Search index does not need a new sync.
+
 ### How to Run Version 2
 
 Follow the setup steps in the rest of this README, with these differences:
@@ -278,6 +293,8 @@ CREATE TABLE IF NOT EXISTS workspace.entity_resolution_project.company_er_llm_ti
 Source table: workspace.entity_resolution_project.company_er_graphrag_documents_v2
 Index name:   workspace.entity_resolution_project.company_er_graphrag_documents_v2_index
 ```
+
+7. **Update the System Prompt** in AI Playground. Copy the text of `ANSWER_RULES` from notebook 11 on this branch.
 
 Version 2 writes these tables:
 
@@ -1003,7 +1020,7 @@ For `XAI_EXPLANATION` documents, `context_text` includes the final decision, com
 
 ## Create AI Search / Vector Search for AI Playground
 
-> **Version 2:** Follow the same steps with `company_er_graphrag_documents_v2` as the source table and `company_er_graphrag_documents_v2_index` as the index name. The question about records that need manual review has no results in Version 2.
+> **Version 2:** Follow the same steps with `company_er_graphrag_documents_v2` as the source table and `company_er_graphrag_documents_v2_index` as the index name. The question about records that need manual review has no results in Version 2. Copy `ANSWER_RULES` from notebook 11 on this branch, because [four rules changed](#system-prompt-in-version-2).
 
 Databricks AI Search was formerly known as Databricks Vector Search. This project uses the GraphRAG document table as the source for an AI Search index.
 
