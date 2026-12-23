@@ -24,7 +24,6 @@
 
 - [Project Overview](#project-overview)
 - [Overall Flow](#overall-flow)
-- [Tech Stack](#tech-stack)
 - [Repository Structure](#repository-structure)
 - [Local Setup](#local-setup)
 - [Crawling Step](#crawling-step)
